@@ -7,7 +7,6 @@ namespace parc_tracer {
 namespace {
 
 constexpr float kEpsilon = 1.0e-6f;
-constexpr float kHalfSqrtTwo = 0.70710678118654752440f;
 
 Vec3 add(Vec3 a, Vec3 b) noexcept {
     return {a.x + b.x, a.y + b.y, a.z + b.z};
@@ -25,8 +24,22 @@ float dot(Vec3 a, Vec3 b) noexcept {
     return a.x * b.x + a.y * b.y + a.z * b.z;
 }
 
-float length_squared(Vec3 value) noexcept {
-    return dot(value, value);
+double square(double value) noexcept {
+    return value * value;
+}
+
+double length_squared(Vec3 value) noexcept {
+    return square(value.x) + square(value.y) + square(value.z);
+}
+
+// Subtract in double too, since two finite float coordinates can be far apart.
+double distance_squared(const Aabb& box, Vec3 point) noexcept {
+    const auto gap = [](double x, double low, double high) {
+        return x - std::clamp(x, low, high);
+    };
+    return square(gap(point.x, box.min.x, box.max.x)) +
+           square(gap(point.y, box.min.y, box.max.y)) +
+           square(gap(point.z, box.min.z, box.max.z));
 }
 
 bool finite(Vec3 value) noexcept {
@@ -48,11 +61,11 @@ bool finite(const Particle& particle) noexcept {
 }
 
 Vec3 normalized_or(Vec3 value, Vec3 fallback) noexcept {
-    const float magnitude_squared = length_squared(value);
-    if (!std::isfinite(magnitude_squared) || magnitude_squared <= kEpsilon) {
+    const double magnitude_squared = length_squared(value);
+    if (!std::isfinite(magnitude_squared) || magnitude_squared <= square(kEpsilon)) {
         return fallback;
     }
-    return scale(value, 1.0f / std::sqrt(magnitude_squared));
+    return scale(value, static_cast<float>(1.0 / std::sqrt(magnitude_squared)));
 }
 
 float finite_nonnegative(float value) noexcept {
@@ -101,9 +114,9 @@ Axes make_axes(const Particle& particle,
     const Vec3 screen_motion = add(weighted_motion, weighted_camera);
     const float horizontal = dot(screen_motion, right);
     const float vertical = dot(screen_motion, up);
-    const float projected_length = std::sqrt(horizontal * horizontal + vertical * vertical);
+    const double projected_squared = square(horizontal) + square(vertical);
 
-    if (!std::isfinite(projected_length) || projected_length <= kEpsilon) {
+    if (!std::isfinite(projected_squared) || projected_squared <= square(kEpsilon)) {
         return {
             add(scale(right, cosine), scale(up, -sine)),
             add(scale(right, sine), scale(up, cosine)),
@@ -189,11 +202,7 @@ bool Aabb::intersects_sphere(Vec3 center, float radius) const noexcept {
     if (!is_valid() || !finite(center) || !std::isfinite(radius) || radius < 0.0f) {
         return false;
     }
-    const float x = std::clamp(center.x, min.x, max.x);
-    const float y = std::clamp(center.y, min.y, max.y);
-    const float z = std::clamp(center.z, min.z, max.z);
-    const Vec3 delta = subtract(center, {x, y, z});
-    return length_squared(delta) <= radius * radius;
+    return distance_squared(*this, center) <= square(radius);
 }
 
 ParticleRenderer::ParticleRenderer(RendererSettings settings) noexcept
@@ -257,22 +266,21 @@ RenderResult ParticleRenderer::render(const Particle* particles,
             if (!finite(camera_motion)) {
                 camera_motion = {};
             }
-            const float weighted_speed =
+            const double weighted_speed =
                 std::sqrt(length_squared(motion)) *
                     finite_nonnegative(settings_.motion_stretch) +
                 std::sqrt(length_squared(camera_motion)) *
                     finite_nonnegative(settings_.camera_velocity_stretch);
-            if (std::isfinite(weighted_speed)) {
-                stretch_ratio = std::clamp(1.0f + weighted_speed, 1.0f,
-                                           maximum_stretch);
-            } else {
-                stretch_ratio = maximum_stretch;
-            }
+            stretch_ratio = static_cast<float>(
+                std::min(1.0 + weighted_speed, static_cast<double>(maximum_stretch)));
         }
 
-        const float culling_radius = size * stretch_ratio * kHalfSqrtTwo;
+        // Compare squared distances directly. Rounding the half-diagonal to
+        // float first can exclude a corner exactly on the inclusive boundary.
         if (view_bounds != nullptr &&
-            !view_bounds->intersects_sphere(particle.position, culling_radius)) {
+            (!view_bounds->is_valid() ||
+             distance_squared(*view_bounds, particle.position) >
+                 0.5 * square(static_cast<double>(size) * stretch_ratio))) {
             ++result.culled_particles;
             continue;
         }

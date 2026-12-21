@@ -1,3 +1,8 @@
+// Keep the test assertions active in optimized builds too.
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+
 #include "parc_tracer/particle_renderer.hpp"
 
 #include <cassert>
